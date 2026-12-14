@@ -873,57 +873,66 @@ public class YoutubeStreamExtractor extends StreamExtractor {
 
         final String reason = playabilityStatus.getString(REASON);
         final boolean loginRequired = status.equalsIgnoreCase("login_required");
-        if (loginRequired && isAgeRestricted(playabilityStatus)) {
-            throw new AgeRestrictedContentException(
-                    "This age-restricted video cannot be watched anonymously");
-        }
-
-        if (reason != null) {
-            if (loginRequired) {
-                if (playabilityStatus.getArray("messages")
-                        .stream()
-                        .filter(String.class::isInstance)
-                        .map(String.class::cast)
-                        .anyMatch(message -> !isNullOrEmpty(message)
-                                && message.contains("private"))) {
-                    throw new PrivateContentException("This video is private");
-                }
-
-                if (reason.contains("a bot")) {
-                    throw new SignInConfirmNotBotException(
-                            "YouTube probably temporarily blocked anonymous watch access with this"
-                                    + " IP , got error " + status + ": \"" + reason + "\"");
-                }
+        if (loginRequired) {
+            if (isAgeRestricted(playabilityStatus)) {
+                throw new AgeRestrictedContentException(
+                        "This age-restricted video cannot be watched anonymously");
             }
 
-            if (status.equalsIgnoreCase("unplayable") || status.equalsIgnoreCase("error")) {
-                if (reason.contains("Music Premium")) {
-                    throw new YoutubeMusicPremiumContentException();
-                }
+            // The player may put the private-video notice in either field, with a
+            // generic sign-in prompt or no reason at all in the other.
+            if ((reason != null && isPrivateVideoMessage(reason))
+                    || playabilityStatus.getArray("messages").stream()
+                    .filter(String.class::isInstance)
+                    .map(String.class::cast)
+                    .anyMatch(YoutubeStreamExtractor::isPrivateVideoMessage)) {
+                throw new PrivateContentException("This video is private");
+            }
 
-                if (reason.contains("payment")) {
-                    throw new PaidContentException("This video is a paid video");
-                }
+            if (reason != null && (reason.contains("a bot")
+                    || reason.toLowerCase(Locale.ROOT).contains("bot olmadığınızı"))) {
+                throw new SignInConfirmNotBotException(
+                        "YouTube probably temporarily blocked anonymous watch access with this"
+                                + " IP , got error " + status + ": \"" + reason + "\"");
+            }
+        }
 
-                // These localized UNPLAYABLE replies include videoDetails, just like
-                // the generic response. Classify them before trying a second client.
-                if (reason.contains("members") || reason.contains("kanal üyeleri")) {
-                    throw new PaidContentException("This video is only available for members of "
-                            + "the channel of this video");
-                }
+        if (reason != null
+                && (status.equalsIgnoreCase("unplayable") || status.equalsIgnoreCase("error"))) {
+            if (reason.contains("Music Premium")) {
+                throw new YoutubeMusicPremiumContentException();
+            }
 
-                if (reason.contains("country") || reason.contains("ülkenizde")) {
-                    throw new GeographicRestrictionException(
-                            "This video is not available in client's country.");
-                }
+            if (reason.contains("payment") || reason.contains("ödeme")) {
+                throw new PaidContentException("This video is a paid video");
+            }
 
-                if (reason.contains("closed") || reason.contains("terminated")) {
-                    throw new AccountTerminatedException(reason);
-                }
+            // These localized UNPLAYABLE replies include videoDetails, just like
+            // the generic response. Classify them before trying a second client.
+            if (reason.contains("members") || reason.contains("kanal üyeleri")) {
+                throw new PaidContentException("This video is only available for members of "
+                        + "the channel of this video");
+            }
+
+            if (reason.contains("country") || reason.contains("ülkenizde")) {
+                throw new GeographicRestrictionException(
+                        "This video is not available in client's country.");
+            }
+
+            if (reason.contains("closed") || reason.contains("terminated")
+                    || reason.contains("hesabı kapatıl")
+                    || reason.contains("hesabı sonlandırıl")) {
+                throw new AccountTerminatedException(reason);
             }
         }
 
         throw new ContentNotAvailableException("Got error " + status + ": \"" + reason + "\"");
+    }
+
+    private static boolean isPrivateVideoMessage(@Nonnull final String message) {
+        final String text = message.toLowerCase(Locale.ROOT);
+        return text.contains("private") || text.contains("gizli bir video")
+                || text.contains("video gizli");
     }
 
     private static boolean isAgeRestricted(@Nonnull final JsonObject playabilityStatus) {
@@ -945,9 +954,12 @@ public class YoutubeStreamExtractor extends StreamExtractor {
             validatePlayerResponse(videoId, "VISIONOS");
         } catch (final ContentNotAvailableException error) {
             // VISIONOS returns a generic UNPLAYABLE with the requested video's details for
-            // made-for-kids videos. Never retry a more specific restriction (a subclass).
+            // made-for-kids videos. Copyright blocks have no exception subclass, but a
+            // second request could still replace their specific reason with a network error.
             final JsonObject status = playerResponse.getObject(PLAYABILITY_STATUS);
+            final String reason = status.getString(REASON, "").toLowerCase(Locale.ROOT);
             if (error.getClass() != ContentNotAvailableException.class
+                    || reason.contains("copyright") || reason.contains("telif hak")
                     || !"UNPLAYABLE".equalsIgnoreCase(status.getString("status"))
                     || isPlayerResponseNotValid(playerResponse, videoId)) {
                 throw error;

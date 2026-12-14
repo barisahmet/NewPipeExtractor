@@ -16,6 +16,7 @@ import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
 import org.schabi.newpipe.extractor.exceptions.PaidContentException;
+import org.schabi.newpipe.extractor.exceptions.PrivateContentException;
 import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeTestsUtils;
 import org.schabi.newpipe.extractor.stream.StreamExtractor;
@@ -71,6 +72,40 @@ class YoutubeStreamExtractorFallbackTest {
                 "Bu videoyu yalnızca şu seviyedeki kanal üyeleri izleyebilir: Gold"))::fetchPage);
         assertThrowsExactly(GeographicRestrictionException.class, extractor(player(ID,
                 "UNPLAYABLE", "Yükleyici, bu videoyu ülkenizde kullanıma sunmadı"))::fetchPage);
+    }
+
+    @Test
+    void doesNotReplaceCopyrightWithSecondClientFailure() throws Exception {
+        for (final String reason : List.of("Blocked due to a copyright claim",
+                "Bu video telif hakkı nedeniyle kullanılamıyor")) {
+            final var error = assertThrowsExactly(ContentNotAvailableException.class,
+                    extractor(player(ID, "UNPLAYABLE", reason))::fetchPage);
+            assertTrue(error.getMessage().contains(reason));
+        }
+    }
+
+    @Test
+    void recognizesPrivateReasonOrMessagesIndependently() throws Exception {
+        assertThrowsExactly(PrivateContentException.class,
+                extractor(player(ID, "LOGIN_REQUIRED", "This video is private"))::fetchPage);
+        assertThrowsExactly(PrivateContentException.class, extractor("""
+                {"playabilityStatus":{"status":"LOGIN_REQUIRED",
+                 "messages":["This is a private video."]}}
+                """)::fetchPage);
+        assertThrowsExactly(PrivateContentException.class, extractor("""
+                {"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Lütfen oturum açın",
+                 "messages":["Bu, gizli bir videodur."]}}
+                """)::fetchPage);
+    }
+
+    @Test
+    void recognizesOtherTurkishRestrictions() throws Exception {
+        assertThrowsExactly(PaidContentException.class, extractor(player(ID, "UNPLAYABLE",
+                "Bu video için ödeme yapmanız gerekiyor"))::fetchPage);
+        assertThrowsExactly(SignInConfirmNotBotException.class, extractor(player(ID,
+                "LOGIN_REQUIRED", "Bot olmadığınızı doğrulamak için oturum açın"))::fetchPage);
+        assertThrowsExactly(AccountTerminatedException.class, extractor(player(ID, "UNPLAYABLE",
+                "Yükleyicinin hesabı kapatıldığı için bu video kullanılamıyor"))::fetchPage);
     }
 
     @Test
