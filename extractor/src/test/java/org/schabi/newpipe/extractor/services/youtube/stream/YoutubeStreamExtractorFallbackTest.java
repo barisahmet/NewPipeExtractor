@@ -14,6 +14,7 @@ import org.schabi.newpipe.extractor.downloader.Response;
 import org.schabi.newpipe.extractor.exceptions.AccountTerminatedException;
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
+import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException;
 import org.schabi.newpipe.extractor.exceptions.PaidContentException;
 import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException;
 import org.schabi.newpipe.extractor.services.youtube.YoutubeTestsUtils;
@@ -62,6 +63,20 @@ class YoutubeStreamExtractorFallbackTest {
                 extractor(player(ID, "UNPLAYABLE", "Account terminated"))::fetchPage);
         assertThrowsExactly(SignInConfirmNotBotException.class,
                 extractor(player(ID, "LOGIN_REQUIRED", "Confirm you're not a bot"))::fetchPage);
+    }
+
+    @Test
+    void doesNotRetryTurkishRestrictions() throws Exception {
+        assertThrowsExactly(PaidContentException.class, extractor(player(ID, "UNPLAYABLE",
+                "Bu videoyu yalnızca şu seviyedeki kanal üyeleri izleyebilir: Gold"))::fetchPage);
+        assertThrowsExactly(GeographicRestrictionException.class, extractor(player(ID,
+                "UNPLAYABLE", "Yükleyici, bu videoyu ülkenizde kullanıma sunmadı"))::fetchPage);
+    }
+
+    @Test
+    void stillRetriesGenericTurkishUnavailability() throws Exception {
+        assertThrowsExactly(SocketTimeoutException.class, extractor(player(ID, "UNPLAYABLE",
+                "Bu video kullanılamıyor"))::fetchPage);
     }
 
     @Test

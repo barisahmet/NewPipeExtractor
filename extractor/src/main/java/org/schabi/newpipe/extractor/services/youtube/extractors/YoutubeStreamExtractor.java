@@ -905,12 +905,14 @@ public class YoutubeStreamExtractor extends StreamExtractor {
                     throw new PaidContentException("This video is a paid video");
                 }
 
-                if (reason.contains("members")) {
+                // These localized UNPLAYABLE replies include videoDetails, just like
+                // the generic response. Classify them before trying a second client.
+                if (reason.contains("members") || reason.contains("kanal üyeleri")) {
                     throw new PaidContentException("This video is only available for members of "
                             + "the channel of this video");
                 }
 
-                if (reason.contains("country")) {
+                if (reason.contains("country") || reason.contains("ülkenizde")) {
                     throw new GeographicRestrictionException(
                             "This video is not available in client's country.");
                 }
