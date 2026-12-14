@@ -78,7 +78,6 @@ import java.util.Random;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -159,11 +158,10 @@ public final class YoutubeParsingHelper {
     public static final String THUMBNAIL_OVERLAYS = "thumbnailOverlays";
     public static final String BADGES = "badges";
 
-    private static String clientVersion;
+    private static volatile String clientVersion;
 
     private static String youtubeMusicClientVersion;
 
-    private static boolean clientVersionExtracted = false;
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
     private static Optional<Boolean> hardcodedClientVersionValid = Optional.empty();
 
@@ -475,11 +473,9 @@ public final class YoutubeParsingHelper {
     }
 
 
-    private static void extractClientVersionFromSwJs()
+    @Nullable
+    private static String extractClientVersionFromSwJs()
             throws IOException, ExtractionException {
-        if (clientVersionExtracted) {
-            return;
-        }
         final String url = "https://www.youtube.com/sw.js_data";
         final var headers = getOriginReferrerHeaders("https://www.youtube.com");
         String response = getDownloader().get(url, headers).responseBody();
@@ -489,21 +485,16 @@ public final class YoutubeParsingHelper {
 
         try {
             final JsonArray data = JsonParser.array().from(response);
-            clientVersion = data.getArray(0).getArray(2).getArray(0).getArray(0).getString(16);
+            return data.getArray(0).getArray(2).getArray(0).getArray(0).getString(16);
         } catch (final JsonParserException e) {
             throw new ParsingException("Could not extract YouTube WEB InnerTube client version "
                 + "from sw.js", e);
         }
-        clientVersionExtracted = true;
     }
 
-    private static void extractClientVersionFromHtmlSearchResultsPage()
+    @Nullable
+    private static String extractClientVersionFromHtmlSearchResultsPage()
             throws IOException, ExtractionException {
-        // Don't extract the InnerTube client version if it has been already extracted
-        if (clientVersionExtracted) {
-            return;
-        }
-
         // Don't provide a search term in order to have a smaller response
         final String url = "https://www.youtube.com/results?search_query=&ucbcb=1";
         final String html = getDownloader().get(url, getCookieHeader()).responseBody();
@@ -511,51 +502,32 @@ public final class YoutubeParsingHelper {
         final JsonArray serviceTrackingParams = initialData.getObject("responseContext")
                 .getArray("serviceTrackingParams");
 
-        // Try to get version from initial data first
-        final var serviceTrackingParamsStream = serviceTrackingParams.streamAsJsonObjects();
-
-        clientVersion = getClientVersionFromServiceTrackingParam(
-                serviceTrackingParamsStream, "CSI", "cver");
-
-        if (clientVersion == null) {
-            try {
-                clientVersion = getStringResultFromRegexArray(html,
-                        INNERTUBE_CONTEXT_CLIENT_VERSION_REGEXES, 1);
-            } catch (final Parser.RegexException ignored) {
-            }
+        final String version = getClientVersionFromServiceTrackingParam(
+                serviceTrackingParams, "CSI", "cver");
+        if (version != null) {
+            return version;
         }
-
-        // Fallback to get a shortened client version which does not contain the last two
-        // digits
-        if (isNullOrEmpty(clientVersion)) {
-            clientVersion = getClientVersionFromServiceTrackingParam(
-                    serviceTrackingParamsStream, "ECATCHER", "client.version");
+        try {
+            return getStringResultFromRegexArray(html, INNERTUBE_CONTEXT_CLIENT_VERSION_REGEXES, 1);
+        } catch (final Parser.RegexException ignored) {
+            // ECATCHER carries a shorter version. Start a new stream after the CSI lookup.
+            return getClientVersionFromServiceTrackingParam(
+                    serviceTrackingParams, "ECATCHER", "client.version");
         }
-
-        if (clientVersion == null) {
-            throw new ParsingException(
-                    // CHECKSTYLE:OFF
-                    "Could not extract YouTube WEB InnerTube client version from HTML search results page");
-                    // CHECKSTYLE:ON
-        }
-
-        clientVersionExtracted = true;
     }
 
     @Nullable
     private static String getClientVersionFromServiceTrackingParam(
-            @Nonnull final Stream<JsonObject> serviceTrackingParamsStream,
+            @Nonnull final JsonArray serviceTrackingParams,
             @Nonnull final String serviceName,
             @Nonnull final String clientVersionKey) {
-        return serviceTrackingParamsStream.filter(serviceTrackingParam ->
-                        serviceTrackingParam.getString("service", "")
-                                .equals(serviceName))
+        return serviceTrackingParams.streamAsJsonObjects()
+                .filter(param -> param.getString("service", "").equals(serviceName))
                 .flatMap(serviceTrackingParam -> serviceTrackingParam.getArray("params")
                         .streamAsJsonObjects())
-                .filter(param -> param.getString("key", "")
-                        .equals(clientVersionKey))
+                .filter(param -> param.getString("key", "").equals(clientVersionKey))
                 .map(param -> param.getString("value"))
-                .filter(paramValue -> !isNullOrEmpty(paramValue))
+                .filter(value -> !Utils.isBlank(value))
                 .findFirst()
                 .orElse(null);
     }
@@ -564,30 +536,31 @@ public final class YoutubeParsingHelper {
      * Get the client version used by YouTube website on InnerTube requests.
      */
     public static String getClientVersion() throws IOException, ExtractionException {
-        if (!isNullOrEmpty(clientVersion)) {
-            return clientVersion;
+        final String cached = clientVersion;
+        if (cached != null) {
+            return cached;
         }
 
-        // Always extract the latest client version, by trying first to extract it from the
-        // JavaScript service worker, then from HTML search results page as a fallback, to prevent
-        // fingerprinting based on the client version used
+        // A structurally changed sw.js_data can be valid JSON but yield no version.
+        // Keep each lookup local until it has a usable value to share with other threads.
+        String version;
         try {
-            extractClientVersionFromSwJs();
-        } catch (final Exception e) {
-            extractClientVersionFromHtmlSearchResultsPage();
+            version = extractClientVersionFromSwJs();
+        } catch (final Exception ignored) {
+            version = null;
+        }
+        if (Utils.isBlank(version)) {
+            version = extractClientVersionFromHtmlSearchResultsPage();
+        }
+        if (Utils.isBlank(version)) {
+            if (!isHardcodedClientVersionValid()) {
+                throw new ExtractionException("Could not get YouTube WEB client version");
+            }
+            version = WEB_HARDCODED_CLIENT_VERSION;
         }
 
-        if (clientVersionExtracted) {
-            return clientVersion;
-        }
-
-        // Fallback to the hardcoded one if it is valid
-        if (isHardcodedClientVersionValid()) {
-            clientVersion = WEB_HARDCODED_CLIENT_VERSION;
-            return clientVersion;
-        }
-
-        throw new ExtractionException("Could not get YouTube WEB client version");
+        clientVersion = version;
+        return version;
     }
 
     /**
@@ -607,7 +580,6 @@ public final class YoutubeParsingHelper {
      */
     public static void resetClientVersion() {
         clientVersion = null;
-        clientVersionExtracted = false;
     }
 
     /**
