@@ -165,10 +165,12 @@ public final class YoutubeParsingHelper {
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
     private static Optional<Boolean> hardcodedClientVersionValid = Optional.empty();
 
+    // YouTube also serves suffixed versions, e.g. "-canary_control_2.20261020.01.00".
+    private static final String CLIENT_VERSION_REGEX = "[0-9]+(?:\\.[0-9]+)++(?:-[A-Za-z0-9_.-]+)?";
     private static final String[] INNERTUBE_CONTEXT_CLIENT_VERSION_REGEXES =
-            {"INNERTUBE_CONTEXT_CLIENT_VERSION\":\"([0-9\\.]+?)\"",
-                    "innertube_context_client_version\":\"([0-9\\.]+?)\"",
-                    "client.version=([0-9\\.]+)"};
+            {"INNERTUBE_CONTEXT_CLIENT_VERSION\":\"(" + CLIENT_VERSION_REGEX + ")\"",
+                    "innertube_context_client_version\":\"(" + CLIENT_VERSION_REGEX + ")\"",
+                    "client.version=(" + CLIENT_VERSION_REGEX + ")"};
     private static final String[] INITIAL_DATA_REGEXES =
             {"window\\[\"ytInitialData\"\\]\\s*=\\s*(\\{.*?\\});",
                     "var\\s*ytInitialData\\s*=\\s*(\\{.*?\\});"};
@@ -498,9 +500,14 @@ public final class YoutubeParsingHelper {
         // Don't provide a search term in order to have a smaller response
         final String url = "https://www.youtube.com/results?search_query=&ucbcb=1";
         final String html = getDownloader().get(url, getCookieHeader()).responseBody();
-        final JsonObject initialData = getInitialData(html);
-        final JsonArray serviceTrackingParams = initialData.getObject("responseContext")
-                .getArray("serviceTrackingParams");
+        JsonArray serviceTrackingParams;
+        try {
+            serviceTrackingParams = getInitialData(html).getObject("responseContext")
+                    .getArray("serviceTrackingParams");
+        } catch (final ParsingException ignored) {
+            // The page can still contain the client config without ytInitialData.
+            serviceTrackingParams = new JsonArray();
+        }
 
         final String version = getClientVersionFromServiceTrackingParam(
                 serviceTrackingParams, "CSI", "cver");
@@ -527,9 +534,15 @@ public final class YoutubeParsingHelper {
                         .streamAsJsonObjects())
                 .filter(param -> param.getString("key", "").equals(clientVersionKey))
                 .map(param -> param.getString("value"))
-                .filter(value -> !Utils.isBlank(value))
+                .filter(YoutubeParsingHelper::isWebClientVersion)
                 .findFirst()
                 .orElse(null);
+    }
+
+    // A field shifted into the positional sw.js_data slot can be a locale or another
+    // unrelated string. Never reuse it as a request header for the lifetime of the process.
+    private static boolean isWebClientVersion(@Nullable final String value) {
+        return value != null && value.matches(CLIENT_VERSION_REGEX);
     }
 
     /**
@@ -549,10 +562,10 @@ public final class YoutubeParsingHelper {
         } catch (final Exception ignored) {
             version = null;
         }
-        if (Utils.isBlank(version)) {
+        if (!isWebClientVersion(version)) {
             version = extractClientVersionFromHtmlSearchResultsPage();
         }
-        if (Utils.isBlank(version)) {
+        if (!isWebClientVersion(version)) {
             if (!isHardcodedClientVersionValid()) {
                 throw new ExtractionException("Could not get YouTube WEB client version");
             }

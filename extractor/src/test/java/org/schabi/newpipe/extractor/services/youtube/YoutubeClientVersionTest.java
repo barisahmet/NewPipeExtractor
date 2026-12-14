@@ -66,10 +66,37 @@ class YoutubeClientVersionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"[[]]", "null", "42", "\"\"", "\"  \""})
+    @ValueSource(strings = {"[[]]", "null", "42", "\"\"", "\"  \"", "\"en-GB\"", "\"2..4\""})
     void missingOrInvalidVersionUsesHtml(final String value) throws Exception {
         workerData = value.startsWith("[") ? value : data(value);
         checkHeaders();
+        checkHeaders();
+        assertEquals(2, requests);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"2.20261020.01.00-canary_experiment_2.20261019.01.00",
+            "2.20261019.01.00-canary_control_2.20261020.01.00"})
+    void keepsExperimentVersionsIntact(final String version) throws Exception {
+        workerData = data("\"" + version + "\"");
+        assertEquals(version, YoutubeParsingHelper.getClientVersion());
+        assertEquals(1, requests);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {VERSION, "2.20261019.01.00-canary_control_2.20261020.01.00"})
+    void readsConfigEvenWithoutInitialData(final String version) throws Exception {
+        workerData = "[[]]";
+        html = "\"INNERTUBE_CONTEXT_CLIENT_VERSION\":\"" + version + "\"";
+        assertEquals(version, YoutubeParsingHelper.getClientVersion());
+        assertEquals(2, requests);
+    }
+
+    @Test
+    void ignoresNonVersionTrackingValues() throws Exception {
+        workerData = "[[]]";
+        html = HTML.replace(VERSION, "en-GB")
+                + "\"INNERTUBE_CONTEXT_CLIENT_VERSION\":\"" + VERSION + "\"";
         checkHeaders();
         assertEquals(2, requests);
     }
